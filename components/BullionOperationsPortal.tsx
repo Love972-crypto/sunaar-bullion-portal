@@ -42,13 +42,23 @@ import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import {
   type FormEvent,
   type ReactNode,
+  useCallback,
   useEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
 
-export type Role = "owner" | "accounts" | "vendor";
+import { ArihantIntegrationConsole } from "@/components/ArihantIntegrationConsole";
+import { ProfileManager } from "@/components/ProfileManager";
+import type { ActiveDemoSession } from "@/lib/auth/demo-access";
+import {
+  INITIAL_DEMO_PROFILES,
+  type DemoProfile,
+} from "@/lib/auth/demo-profiles";
+import type { ArihantNormalizedRateFeed } from "@/lib/integrations/arihant";
+
+export type Role = ActiveDemoSession["role"];
 type Tone = "positive" | "warning" | "neutral" | "danger" | "gold";
 
 type NavItem = {
@@ -74,6 +84,9 @@ type Provider = {
 const NAVIGATION: Record<Role, NavItem[]> = {
   owner: [
     { id: "dashboard", label: "Overview", icon: LayoutDashboard },
+    { id: "arihant-live", label: "Arihant live rates", icon: Activity },
+    { id: "arihant-api", label: "Arihant API setup", icon: ShieldCheck },
+    { id: "profiles", label: "Profiles", icon: Menu },
     { id: "rates", label: "Rate desk", icon: LineChart },
     { id: "bookings", label: "Bookings", icon: BookOpen },
     { id: "providers", label: "Providers", icon: HeartPulse },
@@ -82,6 +95,8 @@ const NAVIGATION: Record<Role, NavItem[]> = {
   ],
   accounts: [
     { id: "dashboard", label: "Overview", icon: LayoutDashboard },
+    { id: "arihant-live", label: "Arihant live rates", icon: Activity },
+    { id: "profiles", label: "My profile", icon: Menu },
     { id: "rates", label: "Rate booking", icon: LineChart },
     { id: "bookings", label: "Booking console", icon: BookOpen },
     { id: "payments", label: "Payments", icon: CreditCard },
@@ -90,6 +105,8 @@ const NAVIGATION: Record<Role, NavItem[]> = {
   ],
   vendor: [
     { id: "dashboard", label: "Overview", icon: LayoutDashboard },
+    { id: "arihant-live", label: "Live final rates", icon: Activity },
+    { id: "profiles", label: "My profile", icon: Menu },
     { id: "book", label: "Book 999 gold", icon: Gem },
     { id: "deliveries", label: "Deliveries", icon: Truck },
     { id: "statements", label: "Statements", icon: FileText },
@@ -1422,16 +1439,69 @@ export function ActiveView({
   return null;
 }
 
-export function BullionOperationsPortal() {
+export interface BullionOperationsPortalProps {
+  session?: ActiveDemoSession;
+}
+
+const FALLBACK_OWNER_SESSION: ActiveDemoSession = {
+  mode: "local-sandbox",
+  sessionId: "demo:sandbox-owner:component-preview",
+  accountId: "sandbox-owner",
+  profileId: "profile-owner-demo",
+  role: "owner",
+  name: "Arjun Mehta",
+  company: "Sunaar Group",
+  signedInAt: "2026-07-14T06:22:00.000Z",
+};
+
+export function BullionOperationsPortal({
+  session = FALLBACK_OWNER_SESSION,
+}: BullionOperationsPortalProps = {}) {
   const reduceMotion = Boolean(useReducedMotion());
-  const [role, setRole] = useState<Role>("owner");
+  const [role, setRole] = useState<Role>(session.role);
   const [active, setActive] = useState("dashboard");
   const [selectedProvider, setSelectedProvider] = useState("arihant");
   const [adjustmentPerGram, setAdjustmentPerGram] = useState(94);
+  const [profiles, setProfiles] = useState<DemoProfile[]>(() =>
+    INITIAL_DEMO_PROFILES.map((profile) => ({
+      ...profile,
+      notificationPreferences: { ...profile.notificationPreferences },
+    })),
+  );
+  const [arihantFeed, setArihantFeed] =
+    useState<ArihantNormalizedRateFeed | null>(null);
+  const [arihantFeedLoading, setArihantFeedLoading] = useState(true);
+  const [arihantFeedError, setArihantFeedError] = useState("");
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [announcement, setAnnouncement] = useState("");
   const [sandboxNow, setSandboxNow] = useState(() => new Date("2026-07-14T06:22:00.000Z"));
   const mainRef = useRef<HTMLElement>(null);
+
+  const refreshArihantFeed = useCallback(async () => {
+    setArihantFeedLoading(true);
+    setArihantFeedError("");
+    try {
+      const response = await fetch("/api/integrations/arihant/rates", {
+        cache: "no-store",
+        headers: { Accept: "application/json" },
+      });
+      const payload = (await response.json()) as ArihantNormalizedRateFeed & {
+        ok?: boolean;
+      };
+      if (!response.ok || payload.schemaVersion !== "arihant-normalized-rates/v1") {
+        throw new Error("The normalized Arihant rate feed is unavailable.");
+      }
+      setArihantFeed(payload);
+    } catch (caught) {
+      setArihantFeedError(
+        caught instanceof Error
+          ? caught.message
+          : "The normalized Arihant rate feed is unavailable.",
+      );
+    } finally {
+      setArihantFeedLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -1439,6 +1509,15 @@ export function BullionOperationsPortal() {
     }, 1000);
     return () => window.clearInterval(timer);
   }, []);
+
+  useEffect(() => {
+    const initialRefresh = window.setTimeout(() => void refreshArihantFeed(), 0);
+    const timer = window.setInterval(() => void refreshArihantFeed(), 15_000);
+    return () => {
+      window.clearTimeout(initialRefresh);
+      window.clearInterval(timer);
+    };
+  }, [refreshArihantFeed]);
 
   useEffect(() => {
     if (!mobileNavOpen) return;
@@ -1456,12 +1535,18 @@ export function BullionOperationsPortal() {
   );
 
   const changeRole = (nextRole: Role) => {
+    if (session.role !== "owner") return;
     setRole(nextRole);
     setActive("dashboard");
     setMobileNavOpen(false);
     setAnnouncement(`Switched to ${ROLE_COPY[nextRole].label} sandbox view.`);
     window.requestAnimationFrame(() => mainRef.current?.focus());
   };
+
+  const visibleIdentity =
+    role === session.role
+      ? { person: session.name, company: session.company }
+      : { person: ROLE_COPY[role].person, company: `${ROLE_COPY[role].company} · preview` };
 
   const chooseView = (id: string) => {
     setActive(id);
@@ -1500,8 +1585,8 @@ export function BullionOperationsPortal() {
         </div>
 
         <div className="sidebar-role-card">
-          <span className="sidebar-avatar">{ROLE_COPY[role].person.split(" ").map((part) => part[0]).join("")}</span>
-          <div><strong>{ROLE_COPY[role].person}</strong><small>{ROLE_COPY[role].company}</small></div>
+          <span className="sidebar-avatar">{visibleIdentity.person.split(" ").map((part) => part[0]).join("")}</span>
+          <div><strong>{visibleIdentity.person}</strong><small>{visibleIdentity.company}</small></div>
           <ChevronDown size={15} aria-hidden="true" />
         </div>
 
@@ -1550,15 +1635,22 @@ export function BullionOperationsPortal() {
           <div className="topbar-actions">
             <div className="sandbox-clock"><span className="pulse-dot" /><span>Sandbox clock</span><strong>{sandboxTime} IST</strong></div>
             <button className="icon-button notification-button" type="button" aria-label="Notifications, two unread"><Bell size={18} /><span>2</span></button>
-            <label className="role-switcher">
-              <span>Role sandbox</span>
-              <select value={role} onChange={(event) => changeRole(event.target.value as Role)}>
-                <option value="owner">Owner</option>
-                <option value="accounts">Accounts</option>
-                <option value="vendor">Vendor</option>
-              </select>
-              <ChevronDown size={14} aria-hidden="true" />
-            </label>
+            {session.role === "owner" ? (
+              <label className="role-switcher">
+                <span>Owner preview</span>
+                <select value={role} onChange={(event) => changeRole(event.target.value as Role)}>
+                  <option value="owner">Owner</option>
+                  <option value="accounts">Accounts</option>
+                  <option value="vendor">Vendor</option>
+                </select>
+                <ChevronDown size={14} aria-hidden="true" />
+              </label>
+            ) : (
+              <div className="role-switcher role-switcher-readonly" aria-label={`Signed-in role: ${ROLE_COPY[session.role].label}`}>
+                <span>Signed-in role</span>
+                <strong>{ROLE_COPY[session.role].label}</strong>
+              </div>
+            )}
           </div>
         </header>
 
@@ -1566,7 +1658,7 @@ export function BullionOperationsPortal() {
           <div className="workspace-heading">
             <div>
               <span className="workspace-eyebrow">{ROLE_COPY[role].eyebrow} · {activeItem.label}</span>
-              <h1>{role === "vendor" ? "Good morning, Rohan." : role === "accounts" ? "Finance, reconciled." : "Good morning, Arjun."}</h1>
+              <h1>{role === session.role ? `Good morning, ${session.name.split(" ")[0]}.` : `${ROLE_COPY[role].label} preview.`}</h1>
               <p>{ROLE_COPY[role].description}</p>
             </div>
             <div className="workspace-heading-actions">
@@ -1587,7 +1679,33 @@ export function BullionOperationsPortal() {
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: reduceMotion ? 0 : 0.32, ease: [0.16, 1, 0.3, 1] }}
           >
-            <ActiveView role={role} active={active} selectedProvider={selectedProvider} setSelectedProvider={setSelectedProvider} adjustmentPerGram={adjustmentPerGram} setAdjustmentPerGram={setAdjustmentPerGram} reduceMotion={reduceMotion} onAnnounce={setAnnouncement} />
+            {active === "arihant-live" ? (
+              <ArihantIntegrationConsole
+                section="rates"
+                role={role}
+                feed={arihantFeed}
+                loading={arihantFeedLoading}
+                error={arihantFeedError}
+                onRefresh={refreshArihantFeed}
+              />
+            ) : active === "arihant-api" && session.role === "owner" ? (
+              <ArihantIntegrationConsole
+                section="api"
+                role="owner"
+                feed={arihantFeed}
+                loading={arihantFeedLoading}
+                error={arihantFeedError}
+                onRefresh={refreshArihantFeed}
+              />
+            ) : active === "profiles" ? (
+              <ProfileManager
+                session={session}
+                profiles={profiles}
+                onProfilesChange={(nextProfiles) => setProfiles([...nextProfiles])}
+              />
+            ) : (
+              <ActiveView role={role} active={active} selectedProvider={selectedProvider} setSelectedProvider={setSelectedProvider} adjustmentPerGram={adjustmentPerGram} setAdjustmentPerGram={setAdjustmentPerGram} reduceMotion={reduceMotion} onAnnounce={setAnnouncement} />
+            )}
           </motion.div>
         </main>
       </div>

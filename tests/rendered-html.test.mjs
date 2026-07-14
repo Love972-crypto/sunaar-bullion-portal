@@ -23,7 +23,7 @@ async function request(path, init = {}) {
   );
 }
 
-test("server-renders the Sunaar operations portal without starter artifacts", async () => {
+test("server-renders the protected Sunaar demo sign-in without starter artifacts", async () => {
   const response = await request("/", { headers: { accept: "text/html" } });
   assert.equal(response.status, 200);
   assert.match(response.headers.get("content-type") ?? "", /^text\/html\b/i);
@@ -32,12 +32,16 @@ test("server-renders the Sunaar operations portal without starter artifacts", as
 
   const html = await response.text();
   assert.match(html, /<title>Sunaar Bullion Control/);
-  assert.match(html, /Sunaar Ops/);
-  assert.match(html, /Sandbox environment/);
-  assert.match(html, /Cut rate (?:&amp;|&) book 999 fine gold/);
-  assert.match(html, /value="owner"[^>]*>Owner/);
-  assert.match(html, /value="accounts"[^>]*>Accounts/);
-  assert.match(html, /value="vendor"[^>]*>Vendor/);
+  assert.match(html, /Sunaar bullion operations/i);
+  assert.match(html, /Sign in to the bullion operations sandbox/);
+  assert.match(html, /SUN-OWNER-01/);
+  assert.match(html, /Sunaar@2026!/);
+  assert.match(html, /SUN-ACCOUNTS-01/);
+  assert.match(html, /Accounts@2026!/);
+  assert.match(html, /KAPOOR-VENDOR-01/);
+  assert.match(html, /Vendor@2026!/);
+  assert.match(html, /Enter sandbox/);
+  assert.doesNotMatch(html, /ARIHANT_API_KEY|ARIHANT_WEBHOOK_SECRET/);
   assert.match(html, /name="robots" content="noindex, nofollow, nocache"/);
   assert.match(html, /property="og:image" content="http:\/\/localhost:3001\/og\.png"/);
   assert.doesNotMatch(html, /codex-preview|react-loading-skeleton|Your site is taking shape/);

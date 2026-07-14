@@ -9,6 +9,8 @@ import {
   isPortalViewAllowed,
   type Role,
 } from "../components/BullionOperationsPortal";
+import { ArihantIntegrationConsole } from "../components/ArihantIntegrationConsole";
+import { createArihantSandboxRateFeed } from "../lib/integrations/arihant";
 
 const noop = () => {};
 
@@ -31,6 +33,13 @@ test("portal view allowlists fail closed for cross-role panel ids", () => {
   assert.equal(isPortalViewAllowed("owner", "providers"), true);
   assert.equal(isPortalViewAllowed("accounts", "payments"), true);
   assert.equal(isPortalViewAllowed("vendor", "deliveries"), true);
+  assert.equal(isPortalViewAllowed("owner", "arihant-api"), true);
+  assert.equal(isPortalViewAllowed("accounts", "arihant-api"), false);
+  assert.equal(isPortalViewAllowed("vendor", "arihant-api"), false);
+  for (const role of ["owner", "accounts", "vendor"] as const) {
+    assert.equal(isPortalViewAllowed(role, "arihant-live"), true);
+    assert.equal(isPortalViewAllowed(role, "profiles"), true);
+  }
 
   for (const view of ["rates", "bookings", "providers", "limits", "audit", "payments", "reconciliation"]) {
     assert.equal(isPortalViewAllowed("vendor", view), false);
@@ -41,6 +50,96 @@ test("portal view allowlists fail closed for cross-role panel ids", () => {
     assert.equal(isPortalViewAllowed("accounts", view), false);
     assert.equal(renderRoleView("accounts", view), "");
   }
+});
+
+test("normalized Arihant console includes screenshot parameters while vendor remains final-only", () => {
+  const feed = createArihantSandboxRateFeed("2026-07-14T12:00:00.000Z");
+  const ownerHtml = renderToStaticMarkup(
+    <ArihantIntegrationConsole
+      section="rates"
+      role="owner"
+      feed={feed}
+      loading={false}
+      error=""
+      onRefresh={noop}
+    />,
+  );
+  assert.match(ownerHtml, /LIVE RATES/);
+  assert.match(ownerHtml, /SILVER RATES/);
+  assert.match(ownerHtml, /COINS/);
+  assert.match(ownerHtml, /GOLD 995 \(1KG\) IND-BIS 23rd JUNE/);
+  assert.match(ownerHtml, /Purity \/ fineness/);
+  assert.match(ownerHtml, /Contract date/);
+  assert.match(ownerHtml, /Price basis/);
+  assert.match(ownerHtml, /Quote ID:/);
+  assert.match(ownerHtml, /Screenshot reference/);
+  assert.match(ownerHtml, /Gold Calculator/);
+  assert.match(ownerHtml, /Silver Calculator/);
+
+  const vendorHtml = renderToStaticMarkup(
+    <ArihantIntegrationConsole
+      section="rates"
+      role="vendor"
+      feed={feed}
+      loading={false}
+      error=""
+      onRefresh={noop}
+    />,
+  );
+  assert.match(vendorHtml, /Your displayed final rate/);
+  assert.match(vendorHtml, /Vendor-safe final-only view/);
+  assert.doesNotMatch(vendorHtml, /Quote ID:|Price basis|Screenshot reference|Provider-normalized values/);
+});
+
+test("Arihant API Setup documents every slot and is owner-only", () => {
+  const feed = createArihantSandboxRateFeed("2026-07-14T12:00:00.000Z");
+  const ownerHtml = renderToStaticMarkup(
+    <ArihantIntegrationConsole
+      section="api"
+      role="owner"
+      feed={feed}
+      loading={false}
+      error=""
+      onRefresh={noop}
+    />,
+  );
+  for (const environmentName of [
+    "ARIHANT_API_BASE_URL",
+    "ARIHANT_WEBSOCKET_URL",
+    "ARIHANT_AUTH_URL",
+    "ARIHANT_INSTRUMENT_PATH",
+    "ARIHANT_QUOTE_PATH",
+    "ARIHANT_BOOKING_PATH",
+    "ARIHANT_STATUS_PATH",
+    "ARIHANT_DELIVERY_PATH",
+    "ARIHANT_ACCOUNT_ID",
+    "ARIHANT_CLIENT_ID",
+    "ARIHANT_MEMBER_ID",
+    "ARIHANT_TERMINAL_ID",
+    "ARIHANT_API_KEY",
+    "ARIHANT_API_SECRET",
+    "ARIHANT_API_PASSWORD",
+    "ARIHANT_TOTP_SECRET",
+    "ARIHANT_MPIN",
+    "ARIHANT_WEBHOOK_SECRET",
+  ]) {
+    assert.match(ownerHtml, new RegExp(environmentName));
+  }
+  assert.match(ownerHtml, /Secrets never enter this browser form/);
+  assert.match(ownerHtml, /Connection &amp; runtime/);
+
+  const vendorHtml = renderToStaticMarkup(
+    <ArihantIntegrationConsole
+      section="api"
+      role="vendor"
+      feed={feed}
+      loading={false}
+      error=""
+      onRefresh={noop}
+    />,
+  );
+  assert.match(vendorHtml, /restricted to the signed-in Owner/);
+  assert.doesNotMatch(vendorHtml, /ARIHANT_API_KEY|Server-only secrets/);
 });
 
 test("vendor dashboard renders final-only, vendor-scoped panels", () => {

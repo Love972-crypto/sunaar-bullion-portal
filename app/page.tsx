@@ -1,5 +1,5 @@
-import { BullionOperationsPortal } from "@/components/BullionOperationsPortal";
+import { SunaarPortalApp } from "@/components/SunaarPortalApp";
 
 export default function PortalPage() {
-  return <BullionOperationsPortal />;
+  return <SunaarPortalApp />;
 }
