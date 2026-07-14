@@ -48,7 +48,7 @@ import {
   useState,
 } from "react";
 
-type Role = "owner" | "accounts" | "vendor";
+export type Role = "owner" | "accounts" | "vendor";
 type Tone = "positive" | "warning" | "neutral" | "danger" | "gold";
 
 type NavItem = {
@@ -122,6 +122,12 @@ const ROLE_COPY: Record<
     company: "Kapoor Jewels",
   },
 };
+
+const VENDOR_COMPANY = ROLE_COPY.vendor.company;
+
+export function isPortalViewAllowed(role: Role, viewId: string) {
+  return NAVIGATION[role].some((item) => item.id === viewId);
+}
 
 const PROVIDERS: Provider[] = [
   {
@@ -245,6 +251,7 @@ const PAYMENTS = [
 
 const DELIVERIES = [
   {
+    vendor: "Kapoor Jewels",
     reference: "DLV-SBX-0418",
     booking: "SBX-260714-082",
     quantity: "500 g",
@@ -254,6 +261,7 @@ const DELIVERIES = [
     progress: 68,
   },
   {
+    vendor: "Kapoor Jewels",
     reference: "DLV-SBX-0414",
     booking: "SBX-260713-064",
     quantity: "250 g",
@@ -263,6 +271,7 @@ const DELIVERIES = [
     progress: 82,
   },
   {
+    vendor: "Kapoor Jewels",
     reference: "DLV-SBX-0409",
     booking: "SBX-260712-052",
     quantity: "100 g",
@@ -288,11 +297,17 @@ const AUDIT_EVENTS = [
   { at: "11:36:54", actor: "Arjun Mehta", action: "Raised Mahira limit to ₹80L", source: "Owner" },
 ];
 
-const STATEMENTS = [
+const ACCOUNT_STATEMENTS = [
   { period: "July 2026 · MTD", type: "Vendor ledger", records: 28, value: "₹3.82Cr", state: "Current" },
   { period: "June 2026", type: "Bullion purchases", records: 142, value: "₹18.44Cr", state: "Final" },
   { period: "June 2026", type: "Payment allocation", records: 136, value: "₹17.96Cr", state: "Final" },
   { period: "Q1 FY 2026–27", type: "Tax & settlement", records: 412, value: "₹52.18Cr", state: "Final" },
+];
+
+const VENDOR_STATEMENTS = [
+  { period: "July 2026 · MTD", type: "Kapoor Jewels ledger", records: 6, value: "₹75.79L", state: "Current" },
+  { period: "June 2026", type: "Kapoor Jewels purchases", records: 18, value: "₹2.46Cr", state: "Final" },
+  { period: "June 2026", type: "Kapoor Jewels deliveries", records: 18, value: "₹2.46Cr", state: "Final" },
 ];
 
 const INR = new Intl.NumberFormat("en-IN", {
@@ -607,7 +622,7 @@ function VendorFinalRate({
         id="vendor-rate-title"
         eyebrow="Final sandbox price"
         title="Your 999 fine-gold rate"
-        description="Compare allowed providers by final rate. Base rate and Sunaar adjustment remain private."
+        description="Compare allowed providers using only the final executable sandbox price."
         action={<StatusPill tone="gold"><LockKeyhole size={13} /> 45 sec quote</StatusPill>}
       />
       <div className="vendor-rate-hero">
@@ -1121,7 +1136,9 @@ function ProviderHealth() {
 }
 
 function LimitsExposure({ vendorOnly = false }: { vendorOnly?: boolean }) {
-  const rows = vendorOnly ? LIMITS.slice(0, 1) : LIMITS;
+  const rows = vendorOnly
+    ? LIMITS.filter((item) => item.vendor === VENDOR_COMPANY)
+    : LIMITS;
   return (
     <section className="ops-panel limits-panel" aria-labelledby="limits-title">
       <PanelHeader
@@ -1229,6 +1246,8 @@ function ReconciliationPanel() {
 }
 
 function DeliveriesPanel() {
+  const deliveries = DELIVERIES.filter((delivery) => delivery.vendor === VENDOR_COMPANY);
+
   return (
     <section className="ops-panel deliveries-panel" aria-labelledby="deliveries-title">
       <PanelHeader
@@ -1239,7 +1258,7 @@ function DeliveriesPanel() {
         action={<StatusPill tone="positive">All routes secure</StatusPill>}
       />
       <div className="delivery-list">
-        {DELIVERIES.map((delivery) => (
+        {deliveries.map((delivery) => (
           <article key={delivery.reference}>
             <span className="delivery-icon"><PackageCheck size={19} /></span>
             <div className="delivery-main"><span>{delivery.reference}</span><strong>{delivery.state}</strong><small>{delivery.booking} · {delivery.quantity} · {delivery.destination}</small></div>
@@ -1277,18 +1296,21 @@ function AuditPanel() {
   );
 }
 
-function StatementsPanel({ onAnnounce }: { onAnnounce: (message: string) => void }) {
+function StatementsPanel({ role, onAnnounce }: { role: "accounts" | "vendor"; onAnnounce: (message: string) => void }) {
+  const vendorOnly = role === "vendor";
+  const statements = vendorOnly ? VENDOR_STATEMENTS : ACCOUNT_STATEMENTS;
+
   return (
     <section className="ops-panel statements-panel" aria-labelledby="statements-title">
       <PanelHeader
         id="statements-title"
         eyebrow="Reports"
         title="Statements & exports"
-        description="Sandbox ledgers prepared for finance and vendor review."
-        action={<button className="secondary-button compact-button" type="button"><Download size={14} /> Export all</button>}
+        description={vendorOnly ? "Your Kapoor Jewels sandbox ledger, purchase and delivery records." : "Sandbox ledgers prepared for finance review."}
+        action={<button className="secondary-button compact-button" type="button"><Download size={14} /> {vendorOnly ? "Export mine" : "Export all"}</button>}
       />
       <div className="statement-list">
-        {STATEMENTS.map((statement) => (
+        {statements.map((statement) => (
           <article key={`${statement.period}-${statement.type}`}>
             <span className="statement-icon"><FileText size={19} /></span>
             <div><strong>{statement.period}</strong><small>{statement.type}</small></div>
@@ -1346,7 +1368,7 @@ function DashboardView({
           <div className="grid-span-12"><PaymentsPanel /></div>
           <div className="grid-span-7"><ReconciliationPanel /></div>
           <div className="grid-span-5"><ProviderHealth /></div>
-          <div className="grid-span-12"><StatementsPanel onAnnounce={onAnnounce} /></div>
+          <div className="grid-span-12"><StatementsPanel role="accounts" onAnnounce={onAnnounce} /></div>
         </div>
       ) : (
         <div className="dashboard-grid">
@@ -1363,7 +1385,7 @@ function DashboardView({
   );
 }
 
-function ActiveView({
+export function ActiveView({
   role,
   active,
   selectedProvider,
@@ -1382,6 +1404,8 @@ function ActiveView({
   reduceMotion: boolean;
   onAnnounce: (message: string) => void;
 }) {
+  if (!isPortalViewAllowed(role, active)) return null;
+
   if (active === "dashboard") {
     return <DashboardView role={role} selectedProvider={selectedProvider} setSelectedProvider={setSelectedProvider} adjustmentPerGram={adjustmentPerGram} setAdjustmentPerGram={setAdjustmentPerGram} reduceMotion={reduceMotion} onAnnounce={onAnnounce} />;
   }
@@ -1392,7 +1416,7 @@ function ActiveView({
   if (active === "audit") return <AuditPanel />;
   if (active === "payments") return <PaymentsPanel />;
   if (active === "reconciliation") return <ReconciliationPanel />;
-  if (active === "statements") return <StatementsPanel onAnnounce={onAnnounce} />;
+  if (active === "statements" && role !== "owner") return <StatementsPanel role={role} onAnnounce={onAnnounce} />;
   if (active === "book") return <div className="dashboard-grid"><div className="grid-span-12"><VendorFinalRate selectedProvider={selectedProvider} onSelect={setSelectedProvider} adjustmentPerGram={adjustmentPerGram} reduceMotion={reduceMotion} /></div><div className="grid-span-7"><BookingComposer role={role} selectedProvider={selectedProvider} adjustmentPerGram={adjustmentPerGram} reduceMotion={reduceMotion} onAnnounce={onAnnounce} /></div><div className="grid-span-5"><BookingTimeline /></div></div>;
   if (active === "deliveries") return <DeliveriesPanel />;
   return null;
@@ -1556,18 +1580,15 @@ export function BullionOperationsPortal() {
             <span><strong>Simulation workspace.</strong> Rates, balances, bookings, payments and logistics below are realistic test data—not live instructions or confirmations.</span>
           </div>
 
-          <AnimatePresence mode="wait">
-            <motion.div
-              className="active-view"
-              key={`${role}-${active}`}
-              initial={reduceMotion ? false : { opacity: 0, y: 12 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={reduceMotion ? undefined : { opacity: 0, y: -6 }}
-              transition={{ duration: reduceMotion ? 0 : 0.32, ease: [0.16, 1, 0.3, 1] }}
-            >
-              <ActiveView role={role} active={active} selectedProvider={selectedProvider} setSelectedProvider={setSelectedProvider} adjustmentPerGram={adjustmentPerGram} setAdjustmentPerGram={setAdjustmentPerGram} reduceMotion={reduceMotion} onAnnounce={setAnnouncement} />
-            </motion.div>
-          </AnimatePresence>
+          <motion.div
+            className="active-view"
+            key={`${role}-${active}`}
+            initial={reduceMotion ? false : { opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: reduceMotion ? 0 : 0.32, ease: [0.16, 1, 0.3, 1] }}
+          >
+            <ActiveView role={role} active={active} selectedProvider={selectedProvider} setSelectedProvider={setSelectedProvider} adjustmentPerGram={adjustmentPerGram} setAdjustmentPerGram={setAdjustmentPerGram} reduceMotion={reduceMotion} onAnnounce={setAnnouncement} />
+          </motion.div>
         </main>
       </div>
 
