@@ -1472,40 +1472,62 @@ export function BullionOperationsPortal({
     useState<ArihantNormalizedRateFeed | null>(null);
   const [arihantFeedLoading, setArihantFeedLoading] = useState(true);
   const [arihantFeedError, setArihantFeedError] = useState("");
+  const arihantFeedRequest = useRef<AbortController | null>(null);
+  const arihantFeedRequestSequence = useRef(0);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [announcement, setAnnouncement] = useState("");
   const [sandboxNow, setSandboxNow] = useState(() => new Date("2026-07-14T06:22:00.000Z"));
+  const [wallClockNow, setWallClockNow] = useState(() => Date.now());
   const mainRef = useRef<HTMLElement>(null);
 
   const refreshArihantFeed = useCallback(async () => {
+    const sequence = arihantFeedRequestSequence.current + 1;
+    arihantFeedRequestSequence.current = sequence;
+    arihantFeedRequest.current?.abort();
+    const controller = new AbortController();
+    arihantFeedRequest.current = controller;
     setArihantFeedLoading(true);
-    setArihantFeedError("");
     try {
       const response = await fetch("/api/integrations/arihant/rates", {
         cache: "no-store",
         headers: { Accept: "application/json" },
+        signal: controller.signal,
       });
       const payload = (await response.json()) as ArihantNormalizedRateFeed & {
         ok?: boolean;
+        error?: string;
+        message?: string;
       };
       if (!response.ok || payload.schemaVersion !== "arihant-normalized-rates/v1") {
-        throw new Error("The normalized Arihant rate feed is unavailable.");
+        throw new Error(
+          typeof payload.message === "string"
+            ? payload.message
+            : typeof payload.error === "string"
+              ? payload.error
+            : "The normalized Arihant rate feed is unavailable.",
+        );
       }
+      if (sequence !== arihantFeedRequestSequence.current) return;
       setArihantFeed(payload);
+      setArihantFeedError("");
     } catch (caught) {
+      if (controller.signal.aborted || sequence !== arihantFeedRequestSequence.current) return;
       setArihantFeedError(
         caught instanceof Error
           ? caught.message
           : "The normalized Arihant rate feed is unavailable.",
       );
     } finally {
-      setArihantFeedLoading(false);
+      if (sequence === arihantFeedRequestSequence.current) {
+        setArihantFeedLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
       setSandboxNow((current) => new Date(current.getTime() + 1000));
+      setWallClockNow(Date.now());
     }, 1000);
     return () => window.clearInterval(timer);
   }, []);
@@ -1516,7 +1538,16 @@ export function BullionOperationsPortal({
     return () => {
       window.clearTimeout(initialRefresh);
       window.clearInterval(timer);
+      arihantFeedRequest.current?.abort();
     };
+  }, [refreshArihantFeed]);
+
+  useEffect(() => {
+    const refreshWhenVisible = () => {
+      if (document.visibilityState === "visible") void refreshArihantFeed();
+    };
+    document.addEventListener("visibilitychange", refreshWhenVisible);
+    return () => document.removeEventListener("visibilitychange", refreshWhenVisible);
   }, [refreshArihantFeed]);
 
   useEffect(() => {
@@ -1533,6 +1564,12 @@ export function BullionOperationsPortal({
     () => new Intl.DateTimeFormat("en-IN", { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false, timeZone: "Asia/Kolkata" }).format(sandboxNow),
     [sandboxNow],
   );
+  const arihantFetchTime = useMemo(() => {
+    if (!arihantFeed?.servedAt) return "--:--:--";
+    const parsed = new Date(arihantFeed.servedAt);
+    if (!Number.isFinite(parsed.getTime())) return "--:--:--";
+    return new Intl.DateTimeFormat("en-IN", { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false, timeZone: "Asia/Kolkata" }).format(parsed);
+  }, [arihantFeed]);
 
   const changeRole = (nextRole: Role) => {
     if (session.role !== "owner") return;
@@ -1553,6 +1590,11 @@ export function BullionOperationsPortal({
     setMobileNavOpen(false);
     window.requestAnimationFrame(() => mainRef.current?.focus());
   };
+
+  const publicArihantReferenceVisible = active === "arihant-live";
+  const canUseArihantAssistedBooking =
+    (session.role === "owner" || session.role === "accounts") &&
+    (role === "owner" || role === "accounts");
 
   return (
     <div className="ops-app">
@@ -1633,7 +1675,7 @@ export function BullionOperationsPortal({
             <kbd>⌘ K</kbd>
           </label>
           <div className="topbar-actions">
-            <div className="sandbox-clock"><span className="pulse-dot" /><span>Sandbox clock</span><strong>{sandboxTime} IST</strong></div>
+            <div className="sandbox-clock"><span className="pulse-dot" /><span>{publicArihantReferenceVisible ? "Fetched at" : "Sandbox clock"}</span><strong>{publicArihantReferenceVisible ? arihantFetchTime : sandboxTime} IST</strong></div>
             <button className="icon-button notification-button" type="button" aria-label="Notifications, two unread"><Bell size={18} /><span>2</span></button>
             {session.role === "owner" ? (
               <label className="role-switcher">
@@ -1662,14 +1704,22 @@ export function BullionOperationsPortal({
               <p>{ROLE_COPY[role].description}</p>
             </div>
             <div className="workspace-heading-actions">
-              <StatusPill tone="warning"><AlertTriangle size={13} /> Sandbox data</StatusPill>
-              <button className="secondary-button" type="button" onClick={() => setAnnouncement("Sandbox snapshot copied locally. Nothing was shared externally.")}><Copy size={15} /> Copy snapshot</button>
+              <StatusPill tone={publicArihantReferenceVisible && arihantFeedError ? "danger" : "warning"}><AlertTriangle size={13} /> {publicArihantReferenceVisible ? arihantFeedLoading && !arihantFeed ? "Loading public reference" : arihantFeedError ? arihantFeed ? "Last known reference" : "Reference feed unavailable" : "Public reference rates" : "Sandbox data"}</StatusPill>
+              {publicArihantReferenceVisible ? (
+                <button className="secondary-button" type="button" disabled={arihantFeedLoading} onClick={() => void refreshArihantFeed()}><RefreshCw size={15} className={arihantFeedLoading ? "is-spinning" : ""} /> Refresh rates</button>
+              ) : (
+                <button className="secondary-button" type="button" onClick={() => setAnnouncement("Sandbox snapshot copied locally. Nothing was shared externally.")}><Copy size={15} /> Copy snapshot</button>
+              )}
             </div>
           </div>
 
           <div className="sandbox-notice" role="note">
             <LockKeyhole size={16} aria-hidden="true" />
-            <span><strong>Simulation workspace.</strong> Rates, balances, bookings, payments and logistics below are realistic test data—not live instructions or confirmations.</span>
+            {publicArihantReferenceVisible ? (
+              <span><strong>{arihantFeedLoading && !arihantFeed ? "Loading Arihant public reference values." : arihantFeedError ? arihantFeed ? "Last known public reference values." : "Arihant public reference feed unavailable." : "Arihant public reference feed."}</strong> Gold, Silver and Coin display values come from Arihant when available, but they are not locked or executable here. Final OTP/login, price review and Buy happen only on Arihant’s official website.</span>
+            ) : (
+              <span><strong>Simulation workspace.</strong> Rates, balances, bookings, payments and logistics below are realistic test data—not live instructions or confirmations.</span>
+            )}
           </div>
 
           <motion.div
@@ -1687,6 +1737,8 @@ export function BullionOperationsPortal({
                 loading={arihantFeedLoading}
                 error={arihantFeedError}
                 onRefresh={refreshArihantFeed}
+                canUseAssistedBooking={canUseArihantAssistedBooking}
+                referenceNowEpochMs={wallClockNow}
               />
             ) : active === "arihant-api" && session.role === "owner" ? (
               <ArihantIntegrationConsole
@@ -1696,6 +1748,8 @@ export function BullionOperationsPortal({
                 loading={arihantFeedLoading}
                 error={arihantFeedError}
                 onRefresh={refreshArihantFeed}
+                canUseAssistedBooking={false}
+                referenceNowEpochMs={wallClockNow}
               />
             ) : active === "profiles" ? (
               <ProfileManager

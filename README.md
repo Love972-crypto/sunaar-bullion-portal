@@ -41,24 +41,47 @@ market tabs, spot cards, and instruments with code/name, metal, purity,
 weight/unit, origin/BIS/imported flags, contract/settlement, GST, buy/sell,
 low/high, provider quote ID, timestamp, quote age/status, and data origin.
 
-The portal consumes this normalized shape rather than raw provider fields. When
-a reviewed adapter is installed, it must allowlist and map the official Arihant
-response into the same schema; refreshed provider values can then reflect in the
-portal without exposing raw payloads or secrets to the browser. Redacted setup
-status is available at `GET /api/integrations/arihant/status`.
+The server adapter reads Arihant's public Gold, Silver, and Coin broadcast
+endpoints, validates their tab-delimited rows, preserves decimal strings exactly,
+and maps only allowlisted fields into this contract. Raw payloads never reach the
+browser. Public rows are always `mode: shadow`, `live: false`, `tradable: false`,
+and `timestamp_unknown`: the feed publishes changing display values but no
+provider timestamp, documented unit contract, or executable quote guarantee.
+Signed premium rows remain explicitly labelled unverified adjustments rather
+than prices.
 
-## Current sandbox limitation
+The three fixed upstream requests are:
 
-This build is fail-closed and non-live. The seven Live Rates gold rows and three
-spot cards are screenshot reference data; Silver Rates and Coins are synthetic
-sandbox examples. Every fixture is marked non-live and non-tradable. The
-connection-test route performs no provider request, and no provider order,
-payment, or metal movement can execute. Environment values alone cannot enable
-live booking.
+- Gold (`GET`): `https://bcast.arihantspot.in/VOTSBroadcastStreaming/Services/xml/GetLiveRateByTemplateID/arihant`
+- Silver (`GET`): `https://bcast.arihantspot.in/VOTSBroadcastStreaming/Services/xml/GetLiveRateByTemplateID/arihantsilver`
+- Coins (`POST`): `https://bcast.arihantspot.in/VOTSBroadcastStreaming/Services/xml/GetLiveRateByTemplateID/arihantcoins`
+
+If Arihant is unavailable, the API fails clearly instead of replacing real rows
+with demo prices. A browser that already has a successful response may continue
+showing it as **last known**, but assisted handoff remains disabled until a
+refresh succeeds.
+
+## Assisted Arihant website handoff
+
+Owner and Accounts sessions can select a public reference row, choose the
+provider-displayed Buy or Sell side, enter a quantity, and copy a handoff note.
+The app then opens Arihant's official Live Rates or Login page in a separate tab.
+Final direction, current price, OTP/login, and Buy confirmation happen only on
+Arihant.
+
+The app never captures an Arihant password or OTP, calls an undocumented order
+endpoint, calculates a total from an unverified price basis, or reports a booking
+as successful. An Arihant reference entered after the external flow is stored
+only for the current browser tab and remains visibly `UNVERIFIED`. Vendor sessions
+retain their final-only Sunaar rate view and cannot access this handoff.
+
+The screenshot fixture remains available only to deterministic tests. Redacted
+future contract-adapter setup status is available at
+`GET /api/integrations/arihant/status`.
 
 ## Requirements before a real Arihant adapter
 
-Obtain Arihant's official, versioned API documentation (OpenAPI/Swagger,
+For direct rate fixing or in-app orders, obtain Arihant's official, versioned API documentation (OpenAPI/Swagger,
 Postman collection, or signed specification), authorized sandbox credentials,
 production credentials, exact authentication rules, rate units and rounding,
 quote timestamps/expiry, booking idempotency and lookup behavior, error schemas,

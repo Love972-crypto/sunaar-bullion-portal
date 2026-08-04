@@ -9,10 +9,44 @@ import {
   isPortalViewAllowed,
   type Role,
 } from "../components/BullionOperationsPortal";
-import { ArihantIntegrationConsole } from "../components/ArihantIntegrationConsole";
-import { createArihantSandboxRateFeed } from "../lib/integrations/arihant";
+import {
+  ARIHANT_ASSISTED_HANDOFF_MAX_AGE_MS,
+  ArihantIntegrationConsole,
+  getArihantRateSelectionKey,
+} from "../components/ArihantIntegrationConsole";
+import {
+  createArihantSandboxRateFeed,
+  type ArihantNormalizedRateFeed,
+} from "../lib/integrations/arihant";
 
 const noop = () => {};
+
+function createPublicReferenceFeed(): ArihantNormalizedRateFeed {
+  const sandbox = createArihantSandboxRateFeed("2026-08-04T08:00:00.000Z");
+  const sourceRate = sandbox.rates[0]!;
+  return {
+    ...sandbox,
+    mode: "shadow",
+    source: "public_reference_feed",
+    partial: true,
+    warnings: ["Coin public reference feed is temporarily unavailable."],
+    disclosure: "PUBLIC LIVE-REFERENCE DISPLAY ONLY; NON-EXECUTABLE.",
+    spotCards: [],
+    rates: [
+      {
+        ...sourceRate,
+        dataOrigin: "public_reference_feed",
+        providerMessage: "Reference only",
+        providerDisplayKind: "rate_unverified",
+        quote: {
+          ...sourceRate.quote,
+          providerQuoteId: "public-live_rates-2580-1",
+          status: "timestamp_unknown",
+        },
+      },
+    ],
+  };
+}
 
 function renderRoleView(role: Role, active = "dashboard") {
   return renderToStaticMarkup(
@@ -62,6 +96,8 @@ test("normalized Arihant console includes screenshot parameters while vendor rem
       loading={false}
       error=""
       onRefresh={noop}
+      canUseAssistedBooking={false}
+      referenceNowEpochMs={Date.parse(feed.servedAt) + 10_000}
     />,
   );
   assert.match(ownerHtml, /LIVE RATES/);
@@ -84,11 +120,94 @@ test("normalized Arihant console includes screenshot parameters while vendor rem
       loading={false}
       error=""
       onRefresh={noop}
+      canUseAssistedBooking={false}
+      referenceNowEpochMs={Date.parse(feed.servedAt) + 10_000}
     />,
   );
   assert.match(vendorHtml, /Your displayed final rate/);
   assert.match(vendorHtml, /Vendor-safe final-only view/);
   assert.doesNotMatch(vendorHtml, /Quote ID:|Price basis|Screenshot reference|Provider-normalized values/);
+});
+
+test("public Arihant website handoff is explicit for Owner and Accounts but hidden from Vendor", () => {
+  const feed = createPublicReferenceFeed();
+  const rate = feed.rates[0]!;
+  assert.notEqual(
+    getArihantRateSelectionKey(rate),
+    getArihantRateSelectionKey({ ...rate, marketTab: "silver_rates" }),
+  );
+  for (const role of ["owner", "accounts"] as const) {
+    const html = renderToStaticMarkup(
+      <ArihantIntegrationConsole
+        section="rates"
+        role={role}
+        feed={feed}
+        loading={false}
+        error=""
+        onRefresh={noop}
+        canUseAssistedBooking
+        referenceNowEpochMs={Date.parse(feed.servedAt) + 10_000}
+      />,
+    );
+    assert.match(html, /Public reference · not executable/);
+    assert.match(html, /Buy on Arihant/);
+    assert.match(html, /Prepare Arihant website handoff/);
+    assert.match(html, /Partial public feed/);
+    assert.match(html, /Tradable here: no/);
+    assert.doesNotMatch(html, /rate locked|booking successful/i);
+  }
+
+  const vendorHtml = renderToStaticMarkup(
+    <ArihantIntegrationConsole
+      section="rates"
+      role="vendor"
+      feed={feed}
+      loading={false}
+      error=""
+      onRefresh={noop}
+      canUseAssistedBooking={false}
+      referenceNowEpochMs={Date.parse(feed.servedAt) + 10_000}
+    />,
+  );
+  assert.doesNotMatch(vendorHtml, /Buy on Arihant|Prepare Arihant website handoff/);
+  assert.match(vendorHtml, /Arihant read-only reference rates/);
+  assert.match(vendorHtml, /Arihant displayed reference \(unverified\)/);
+  assert.match(vendorHtml, /Not a Sunaar final price/);
+  assert.doesNotMatch(vendorHtml, /Your displayed final rate/);
+
+  const retainedHtml = renderToStaticMarkup(
+    <ArihantIntegrationConsole
+      section="rates"
+      role="owner"
+      feed={feed}
+      loading={false}
+      error="Refresh failed."
+      onRefresh={noop}
+      canUseAssistedBooking
+      referenceNowEpochMs={Date.parse(feed.servedAt) + 10_000}
+    />,
+  );
+  assert.match(retainedHtml, /Last known reference/);
+  assert.match(retainedHtml, /website handoff is disabled until refresh succeeds/);
+  assert.match(retainedHtml, /class="arihant-rate-card__handoff" disabled=""/);
+
+  const staleHtml = renderToStaticMarkup(
+    <ArihantIntegrationConsole
+      section="rates"
+      role="owner"
+      feed={feed}
+      loading={false}
+      error=""
+      onRefresh={noop}
+      canUseAssistedBooking
+      referenceNowEpochMs={
+        Date.parse(feed.servedAt) + ARIHANT_ASSISTED_HANDOFF_MAX_AGE_MS + 1
+      }
+    />,
+  );
+  assert.match(staleHtml, /Reference refresh required/);
+  assert.match(staleHtml, /over 30 seconds old/);
+  assert.match(staleHtml, /class="arihant-rate-card__handoff" disabled=""/);
 });
 
 test("Arihant API Setup documents every slot and is owner-only", () => {
@@ -101,6 +220,8 @@ test("Arihant API Setup documents every slot and is owner-only", () => {
       loading={false}
       error=""
       onRefresh={noop}
+      canUseAssistedBooking={false}
+      referenceNowEpochMs={Date.parse(feed.servedAt) + 10_000}
     />,
   );
   for (const environmentName of [
@@ -136,6 +257,8 @@ test("Arihant API Setup documents every slot and is owner-only", () => {
       loading={false}
       error=""
       onRefresh={noop}
+      canUseAssistedBooking={false}
+      referenceNowEpochMs={Date.parse(feed.servedAt) + 10_000}
     />,
   );
   assert.match(vendorHtml, /restricted to the signed-in Owner/);

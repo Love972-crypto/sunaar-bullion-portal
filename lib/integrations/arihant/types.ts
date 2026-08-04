@@ -34,7 +34,17 @@ export type ArihantQuoteStatus =
 export type ArihantDataOrigin =
   | "reference_screenshot"
   | "synthetic_sandbox"
+  | "public_reference_feed"
   | "verified_provider";
+
+/**
+ * The public broadcast does not document units or whether a displayed value is
+ * an executable price. Signed "premium" rows are therefore kept separate from
+ * ordinary, still-unverified rate displays.
+ */
+export type ArihantProviderDisplayKind =
+  | "rate_unverified"
+  | "adjustment_unverified";
 
 export interface ArihantMarketTabDefinition {
   id: ArihantMarketTab;
@@ -57,7 +67,7 @@ export interface ArihantNormalizedInstrument {
   /** Null until an official feed supplies an unambiguous ISO calendar date. */
   contractDate: string | null;
   settlement: ArihantSettlement;
-  gstIncluded: boolean;
+  gstIncluded: boolean | null;
 }
 
 export interface ArihantQuoteMetadata {
@@ -79,6 +89,8 @@ export interface ArihantNormalizedRate {
   sell: ArihantDecimal | null;
   low: ArihantDecimal | null;
   high: ArihantDecimal | null;
+  providerMessage: string | null;
+  providerDisplayKind: ArihantProviderDisplayKind;
   quote: ArihantQuoteMetadata;
   live: boolean;
   tradable: boolean;
@@ -95,8 +107,12 @@ export interface ArihantNormalizedSpotCard {
   currency: "INR" | "USD" | null;
   priceBasis: ArihantPriceBasis;
   value: ArihantDecimal;
+  buy: ArihantDecimal | null;
+  sell: ArihantDecimal | null;
   low: ArihantDecimal | null;
   high: ArihantDecimal | null;
+  providerMessage: string | null;
+  providerDisplayKind: ArihantProviderDisplayKind;
   quote: ArihantQuoteMetadata;
   live: boolean;
   tradable: boolean;
@@ -106,11 +122,18 @@ export interface ArihantNormalizedRateFeed {
   schemaVersion: "arihant-normalized-rates/v1";
   provider: "arihant";
   mode: "sandbox" | "shadow" | "live";
-  source: "mixed_sandbox_fixture" | "verified_adapter";
+  source:
+    | "mixed_sandbox_fixture"
+    | "public_reference_feed"
+    | "verified_adapter";
   live: boolean;
   tradable: boolean;
   servedAt: string;
   sourceTimestampVerified: boolean;
+  /** True when one or more public reference tabs are unavailable. */
+  partial: boolean;
+  /** Safe, non-sensitive availability messages suitable for the portal UI. */
+  warnings: readonly string[];
   defaultMarketTab: ArihantMarketTab;
   marketTabs: readonly ArihantMarketTabDefinition[];
   spotCards: readonly ArihantNormalizedSpotCard[];
@@ -140,13 +163,15 @@ export interface ArihantRateMappingInput {
   contractLabel: string | null;
   contractDate: string | null;
   settlement: ArihantSettlement;
-  gstIncluded: boolean;
+  gstIncluded: boolean | null;
   currency: "INR" | null;
   priceBasis: ArihantPriceBasis;
   buy: ArihantDecimal | null;
   sell: ArihantDecimal | null;
   low: ArihantDecimal | null;
   high: ArihantDecimal | null;
+  providerMessage?: string | null;
+  providerDisplayKind?: ArihantProviderDisplayKind;
   providerQuoteId: string;
   observedAt: string | null;
 }
@@ -161,8 +186,12 @@ export interface ArihantSpotCardMappingInput {
   currency: "INR" | "USD" | null;
   priceBasis: ArihantPriceBasis;
   value: ArihantDecimal;
+  buy?: ArihantDecimal | null;
+  sell?: ArihantDecimal | null;
   low: ArihantDecimal | null;
   high: ArihantDecimal | null;
+  providerMessage?: string | null;
+  providerDisplayKind?: ArihantProviderDisplayKind;
   providerQuoteId: string;
   observedAt: string | null;
 }

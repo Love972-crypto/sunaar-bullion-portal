@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
+import { ArihantAssistedBooking } from "@/components/ArihantAssistedBooking";
 import type { PortalRole } from "@/lib/auth/roles";
 import type {
   ArihantMarketTab,
@@ -33,9 +34,17 @@ export interface ArihantIntegrationConsoleProps {
   loading: boolean;
   error: string;
   onRefresh: () => void | Promise<void>;
+  canUseAssistedBooking: boolean;
+  referenceNowEpochMs: number;
 }
 
-type OperationView = "rates" | "trades" | "pending" | "gold" | "silver";
+export const ARIHANT_ASSISTED_HANDOFF_MAX_AGE_MS = 30_000;
+
+export function getArihantRateSelectionKey(rate: ArihantNormalizedRate): string {
+  return `${rate.marketTab}:${rate.instrument.code}`;
+}
+
+type OperationView = "rates" | "assisted" | "trades" | "pending" | "gold" | "silver";
 type ConnectionResult = {
   ok: boolean;
   connected: boolean;
@@ -105,6 +114,7 @@ const OPERATION_TABS: readonly {
   icon: typeof Activity;
 }[] = [
   { id: "rates", label: "Live Rates", icon: Activity },
+  { id: "assisted", label: "Buy on Arihant", icon: WalletCards },
   { id: "trades", label: "Trades", icon: WalletCards },
   { id: "pending", label: "Pending", icon: ListChecks },
   { id: "gold", label: "Gold Calculator", icon: Calculator },
@@ -151,10 +161,24 @@ function originLabel(rate: ArihantNormalizedRate): string {
   return "Origin unverified";
 }
 
-function RateCard({ rate, finalOnly }: { rate: ArihantNormalizedRate; finalOnly: boolean }) {
+function RateCard({
+  rate,
+  finalOnly,
+  canPrepareHandoff,
+  handoffDisabled,
+  selected,
+  onPrepareHandoff,
+}: {
+  rate: ArihantNormalizedRate;
+  finalOnly: boolean;
+  canPrepareHandoff: boolean;
+  handoffDisabled: boolean;
+  selected: boolean;
+  onPrepareHandoff: (rate: ArihantNormalizedRate) => void;
+}) {
   const instrument = rate.instrument;
   return (
-    <article className="arihant-rate-card" data-final-only={finalOnly}>
+    <article className="arihant-rate-card" data-final-only={finalOnly} data-selected={selected}>
       <header className="arihant-rate-card__header">
         <div>
           <p>{instrument.code}</p>
@@ -164,6 +188,10 @@ function RateCard({ rate, finalOnly }: { rate: ArihantNormalizedRate; finalOnly:
           <span className="arihant-origin-badge" data-origin={rate.dataOrigin}>
             {rate.dataOrigin === "verified_provider"
               ? "Verified provider"
+              : rate.dataOrigin === "public_reference_feed"
+                ? rate.providerDisplayKind === "adjustment_unverified"
+                  ? "Public adjustment"
+                  : "Public reference"
               : rate.dataOrigin === "reference_screenshot"
                 ? "Screenshot reference"
                 : "Synthetic sandbox"}
@@ -173,16 +201,16 @@ function RateCard({ rate, finalOnly }: { rate: ArihantNormalizedRate; finalOnly:
 
       {finalOnly ? (
         <div className="arihant-final-rate">
-          <span>Your displayed final rate</span>
+          <span>{rate.dataOrigin === "public_reference_feed" ? "Arihant displayed reference (unverified)" : "Your displayed final rate"}</span>
           <strong>{formatDecimal(rate.sell ?? rate.buy, rate.currency === "INR")}</strong>
-          <small>Non-live sandbox · {labelForSettlement(rate)}</small>
+          <small>{rate.dataOrigin === "public_reference_feed" ? "Not a Sunaar final price · direction/unit unverified" : `Non-live sandbox · ${labelForSettlement(rate)}`}</small>
         </div>
       ) : (
         <div className="arihant-rate-card__prices" aria-label="Buy, sell, low and high values">
-          <div><span>Buy</span><strong>{formatDecimal(rate.buy, true)}</strong></div>
-          <div><span>Sell</span><strong>{formatDecimal(rate.sell, true)}</strong></div>
-          <div data-tone="low"><span>Low</span><strong>{formatDecimal(rate.low, true)}</strong></div>
-          <div data-tone="high"><span>High</span><strong>{formatDecimal(rate.high, true)}</strong></div>
+          <div><span>Buy</span><strong>{formatDecimal(rate.buy, rate.currency === "INR")}</strong></div>
+          <div><span>Sell</span><strong>{formatDecimal(rate.sell, rate.currency === "INR")}</strong></div>
+          <div data-tone="low"><span>Low</span><strong>{formatDecimal(rate.low, rate.currency === "INR")}</strong></div>
+          <div data-tone="high"><span>High</span><strong>{formatDecimal(rate.high, rate.currency === "INR")}</strong></div>
         </div>
       )}
 
@@ -192,18 +220,31 @@ function RateCard({ rate, finalOnly }: { rate: ArihantNormalizedRate; finalOnly:
         <div><dt>Weight</dt><dd>{instrument.weightValue ? `${instrument.weightValue} ${instrument.weightUnit}` : "Unverified"}</dd></div>
         <div><dt>Origin</dt><dd>{originLabel(rate)}</dd></div>
         <div><dt>BIS</dt><dd>{instrument.bisCertified === null ? "Unverified" : instrument.bisCertified ? "Yes" : "No"}</dd></div>
-        <div><dt>GST</dt><dd>{instrument.gstIncluded ? "Included" : "Not included"}</dd></div>
+        <div><dt>GST</dt><dd>{instrument.gstIncluded === null ? "Unverified" : instrument.gstIncluded ? "Included" : "Not included"}</dd></div>
         <div><dt>Contract</dt><dd>{labelForSettlement(rate)}</dd></div>
         <div><dt>Contract date</dt><dd>{instrument.contractDate ?? "Not supplied"}</dd></div>
         {!finalOnly ? <div><dt>Price basis</dt><dd>{rate.priceBasis.replaceAll("_", " ")}</dd></div> : null}
         {!finalOnly ? <div><dt>Quote status</dt><dd>{rate.quote.status.replaceAll("_", " ")}</dd></div> : null}
       </dl>
 
+      {!finalOnly && rate.providerMessage ? <p className="arihant-rate-card__message">{rate.providerMessage}</p> : null}
+
       {!finalOnly ? (
         <footer className="arihant-rate-card__footer">
-          <span>Quote ID: {rate.quote.providerQuoteId}</span>
+          <span>{rate.dataOrigin === "public_reference_feed" ? "Feed reference" : "Quote ID"}: {rate.quote.providerQuoteId}</span>
           <span>{formatTime(rate.quote.observedAt)}</span>
         </footer>
+      ) : null}
+
+      {canPrepareHandoff ? (
+        <button
+          type="button"
+          className="arihant-rate-card__handoff"
+          disabled={handoffDisabled}
+          onClick={() => onPrepareHandoff(rate)}
+        >
+          {selected ? "Update Arihant handoff" : "Prepare Arihant website handoff"}
+        </button>
       ) : null}
     </article>
   );
@@ -358,6 +399,11 @@ function ArihantApiSetup() {
         <div className="arihant-console__heading-actions"><span className="arihant-mode-badge" data-live={redacted?.liveExecutionReady ?? false}>{redacted?.liveExecutionReady ? "Live ready" : "Fail-closed"}</span><button type="button" onClick={() => void loadStatus()} disabled={statusLoading}><RefreshCw size={15} /> Refresh status</button></div>
       </header>
 
+      <div className="arihant-console__disclosure" role="note">
+        <Activity size={18} aria-hidden="true" />
+        <span><strong>Public Gold, Silver and Coin reference feeds are already connected and require no password.</strong> The fields below are only for a future official private rate-fix/order API contract; filling them cannot enable execution by itself.</span>
+      </div>
+
       <div className="arihant-api-safety" role="note">
         <LockKeyhole size={20} aria-hidden="true" />
         <div><strong>Secrets never enter this browser form</strong><span>Masked secret slots below show the exact environment names. This screen sends no credential values to the connection-test route.</span></div>
@@ -396,9 +442,19 @@ function ArihantApiSetup() {
   );
 }
 
-export function ArihantIntegrationConsole({ section, role, feed, loading, error, onRefresh }: ArihantIntegrationConsoleProps) {
+export function ArihantIntegrationConsole({
+  section,
+  role,
+  feed,
+  loading,
+  error,
+  onRefresh,
+  canUseAssistedBooking,
+  referenceNowEpochMs,
+}: ArihantIntegrationConsoleProps) {
   const [marketTab, setMarketTab] = useState<ArihantMarketTab>(feed?.defaultMarketTab ?? "live_rates");
   const [operation, setOperation] = useState<OperationView>("rates");
+  const [selectedRateKey, setSelectedRateKey] = useState<string | null>(null);
 
   if (section === "api") {
     if (role !== "owner") return <div className="arihant-console__error" role="alert"><LockKeyhole size={17} />Arihant API Setup is restricted to the signed-in Owner.</div>;
@@ -409,24 +465,64 @@ export function ArihantIntegrationConsole({ section, role, feed, loading, error,
     feed && !feed.marketTabs.some((tab) => tab.id === marketTab && tab.available)
       ? feed.defaultMarketTab
       : marketTab;
-  const visibleRates = feed?.rates.filter((rate) => rate.marketTab === activeMarketTab) ?? [];
+  const finalOnly = role === "vendor";
+  const visibleRates = feed?.rates.filter(
+    (rate) =>
+      rate.marketTab === activeMarketTab &&
+      (!finalOnly || rate.providerDisplayKind !== "adjustment_unverified"),
+  ) ?? [];
+  const visibleSpotCards = feed?.spotCards.filter((card) => card.marketTab === activeMarketTab) ?? [];
   const goldSuggestion = feed?.rates.find((rate) => rate.instrument.metal === "gold")?.sell ?? "146171";
   const silverSuggestion = feed?.rates.find((rate) => rate.instrument.metal === "silver")?.sell ?? "100999";
-  const finalOnly = role === "vendor";
+  const publicReferenceFeed = feed?.source === "public_reference_feed";
+  const retainedAfterError = Boolean(error && feed);
+  const servedAtEpochMs = feed ? Date.parse(feed.servedAt) : Number.NaN;
+  const referenceAgeMs = referenceNowEpochMs - servedAtEpochMs;
+  const referenceTooOld = Boolean(
+    publicReferenceFeed &&
+    (!Number.isFinite(servedAtEpochMs) ||
+      referenceAgeMs < -5_000 ||
+      referenceAgeMs > ARIHANT_ASSISTED_HANDOFF_MAX_AGE_MS),
+  );
+  const handoffAvailable = Boolean(
+    canUseAssistedBooking &&
+    publicReferenceFeed &&
+    !referenceTooOld &&
+    !error,
+  );
+  const selectedRate = selectedRateKey
+    ? feed?.rates.find(
+        (rate) => getArihantRateSelectionKey(rate) === selectedRateKey,
+      ) ?? null
+    : null;
+  const modeLabel = retainedAfterError
+    ? "Last known reference"
+    : referenceTooOld
+      ? "Reference refresh required"
+    : publicReferenceFeed
+      ? "Public reference · not executable"
+      : feed?.live
+        ? "Live verified"
+        : "Non-live sandbox";
+  const operationTabs = OPERATION_TABS.filter(
+    (item) => item.id !== "assisted" || canUseAssistedBooking,
+  );
 
   return (
     <section className="arihant-console" data-role={role} aria-labelledby="arihant-rates-title">
       <header className="arihant-console__heading">
-        <div><p>Arihant Spot · normalized feed</p><h2 id="arihant-rates-title">{finalOnly ? "Your final bullion rates" : "Arihant market console"}</h2><span>{finalOnly ? "Vendor-safe final-only view; internal source and commercial controls stay hidden." : "All screenshot fields plus normalized contract metadata in one console."}</span></div>
-        <div className="arihant-console__heading-actions"><span className="arihant-mode-badge" data-live={feed?.live ?? false}>{feed?.live ? "Live verified" : "Non-live sandbox"}</span><button type="button" onClick={() => void onRefresh()} disabled={loading}><RefreshCw size={15} className={loading ? "is-spinning" : ""} /> Refresh</button></div>
+        <div><p>Arihant Spot · normalized feed</p><h2 id="arihant-rates-title">{finalOnly && publicReferenceFeed ? "Arihant read-only reference rates" : finalOnly ? "Your final bullion rates" : "Arihant market console"}</h2><span>{finalOnly ? publicReferenceFeed ? "Raw public display references only; these are not Sunaar final prices. Website handoff and internal commercial controls stay hidden." : "Vendor-safe final-only view; Arihant website handoff and internal commercial controls stay hidden." : publicReferenceFeed ? "Gold, Silver and Coin display values from Arihant’s public broadcast, with a safe website handoff for final login and confirmation." : "Normalized sandbox fields and contract metadata in one console."}</span></div>
+        <div className="arihant-console__heading-actions"><span className="arihant-mode-badge" data-live={feed?.live ?? false} data-reference={publicReferenceFeed}>{modeLabel}</span><button type="button" onClick={() => void onRefresh()} disabled={loading}><RefreshCw size={15} className={loading ? "is-spinning" : ""} /> Refresh</button></div>
       </header>
 
-      {feed ? <div className="arihant-feed-summary"><span><Activity size={15} /> Schema {feed.schemaVersion}</span><span>Served {formatTime(feed.servedAt)}</span><span>Tradable: {feed.tradable ? "yes" : "no"}</span></div> : null}
-      {error ? <div className="arihant-console__error" role="alert"><AlertTriangle size={17} />{error}</div> : null}
+      {feed ? <div className="arihant-feed-summary"><span><Activity size={15} /> Schema {feed.schemaVersion}</span><span>{retainedAfterError ? "Last successful fetch" : "Fetched"} {formatTime(feed.servedAt)}</span><span>Provider timestamp: {feed.sourceTimestampVerified ? "verified" : "unavailable"}</span><span>Tradable here: {feed.tradable ? "yes" : "no"}</span></div> : null}
+      {error ? <div className="arihant-console__error" role="alert"><AlertTriangle size={17} />{error}{feed ? " Existing values are last known; website handoff is disabled until refresh succeeds." : ""}</div> : null}
+      {referenceTooOld && !error ? <div className="arihant-console__warning" role="status"><AlertTriangle size={17} /><div><strong>Reference refresh required</strong><span>This browser’s last successful fetch is over 30 seconds old. Website handoff is disabled until Refresh succeeds.</span></div></div> : null}
+      {feed?.partial && feed.warnings.length ? <div className="arihant-console__warning" role="status"><AlertTriangle size={17} /><div><strong>Partial public feed</strong><ul>{feed.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul></div></div> : null}
       {feed?.disclosure ? <div className="arihant-console__disclosure" role="note"><ShieldCheck size={18} /><span>{feed.disclosure}</span></div> : null}
 
       <nav className="arihant-operation-tabs" aria-label="Arihant operations">
-        {OPERATION_TABS.map((item) => { const Icon = item.icon; return <button type="button" key={item.id} data-active={operation === item.id} onClick={() => setOperation(item.id)}><Icon size={17} /><span>{item.label}</span></button>; })}
+        {operationTabs.map((item) => { const Icon = item.icon; return <button type="button" key={item.id} data-active={operation === item.id} onClick={() => setOperation(item.id)}><Icon size={17} /><span>{item.label}</span></button>; })}
       </nav>
 
       {operation === "rates" ? (
@@ -439,15 +535,58 @@ export function ArihantIntegrationConsole({ section, role, feed, loading, error,
             ]).map((tab) => <button type="button" role="tab" aria-selected={activeMarketTab === tab.id} key={tab.id} disabled={!tab.available} onClick={() => setMarketTab(tab.id)}>{tab.label}</button>)}
           </div>
 
-          {!finalOnly && activeMarketTab === "live_rates" && feed?.spotCards.length ? <div className="arihant-spot-grid">{feed.spotCards.map((card) => <article key={card.id}><span>{card.name}</span><strong>{formatDecimal(card.value, card.currency === "INR")}</strong><small><em>L {formatDecimal(card.low)}</em><em>H {formatDecimal(card.high)}</em></small></article>)}</div> : null}
+          {!finalOnly && visibleSpotCards.length ? <div className="arihant-spot-grid">{visibleSpotCards.map((card) => <article key={card.id}><span>{card.name}</span><strong>{formatDecimal(card.value, card.currency === "INR")}</strong><small><em>L {formatDecimal(card.low)}</em><em>H {formatDecimal(card.high)}</em></small></article>)}</div> : null}
 
-          {loading && !feed ? <div className="arihant-console__loading"><RefreshCw size={20} className="is-spinning" />Loading normalized rates…</div> : visibleRates.length ? <div className="arihant-rate-list">{visibleRates.map((rate) => <RateCard key={rate.quote.providerQuoteId} rate={rate} finalOnly={finalOnly} />)}</div> : <div className="arihant-console__empty"><SlidersHorizontal size={24} /><h3>No rates in this tab</h3><p>The verified adapter can populate this category through the same normalized schema.</p></div>}
+          {loading && !feed ? (
+            <div className="arihant-console__loading"><RefreshCw size={20} className="is-spinning" />Loading normalized rates…</div>
+          ) : visibleRates.length ? (
+            <div className="arihant-rate-list">
+              {visibleRates.map((rate) => (
+                <RateCard
+                  key={rate.quote.providerQuoteId}
+                  rate={rate}
+                  finalOnly={finalOnly}
+                  canPrepareHandoff={Boolean(
+                    canUseAssistedBooking &&
+                    publicReferenceFeed &&
+                    rate.dataOrigin === "public_reference_feed" &&
+                    rate.providerDisplayKind !== "adjustment_unverified"
+                  )}
+                  handoffDisabled={!handoffAvailable}
+                  selected={selectedRateKey === getArihantRateSelectionKey(rate)}
+                  onPrepareHandoff={(selected) => {
+                    setSelectedRateKey(getArihantRateSelectionKey(selected));
+                    setOperation("assisted");
+                  }}
+                />
+              ))}
+            </div>
+          ) : (
+            <div className="arihant-console__empty"><SlidersHorizontal size={24} /><h3>No rates in this tab</h3><p>No valid Arihant rows are available for this category right now.</p></div>
+          )}
         </>
+      ) : operation === "assisted" ? (
+        retainedAfterError || referenceTooOld ? (
+          <section className="arihant-assisted-booking arihant-assisted-booking--denied" aria-labelledby="arihant-handoff-paused-title">
+            <h2 id="arihant-handoff-paused-title">Arihant handoff paused</h2>
+            <p>{retainedAfterError ? "Refresh the public feed successfully before using these last-known values for a website handoff." : "This reference is over 30 seconds old. Refresh successfully before preparing a website handoff."}</p>
+            <p>Nothing has been sent to Arihant.</p>
+          </section>
+        ) : (
+          <ArihantAssistedBooking
+            rate={selectedRate}
+            role={role}
+            canUseAssistedBooking={Boolean(
+              handoffAvailable &&
+              selectedRate?.providerDisplayKind !== "adjustment_unverified"
+            )}
+          />
+        )
       ) : operation === "gold" ? <MetalCalculator metal="gold" suggestedRate={goldSuggestion} /> : operation === "silver" ? <MetalCalculator metal="silver" suggestedRate={silverSuggestion} /> : (
         <section className="arihant-tool-panel" aria-labelledby={`arihant-${operation}-title`}>
-          <header><div><p>Sandbox operations</p><h2 id={`arihant-${operation}-title`}>{operation === "trades" ? "Trades" : "Pending confirmations"}</h2></div><span>No live execution</span></header>
+          <header><div><p>{publicReferenceFeed ? "Arihant website status" : "Sandbox operations"}</p><h2 id={`arihant-${operation}-title`}>{publicReferenceFeed ? operation === "trades" ? "External trades" : "External pending orders" : operation === "trades" ? "Trades" : "Pending confirmations"}</h2></div><span>{publicReferenceFeed ? "Not synced" : "No live execution"}</span></header>
           <div className="arihant-sandbox-queue">
-            {operation === "trades" ? <><article><strong>SBX-ARI-260714-001</strong><span>Gold 999 · 100 g · simulated</span><em>Recorded locally</em></article><article><strong>SBX-ARI-260714-002</strong><span>Silver 999 · 1 kg · simulated</span><em>Recorded locally</em></article></> : <><article><strong>Provider contract review</strong><span>Exact Arihant API paths, units and auth rules</span><em>Required</em></article><article><strong>Credential activation</strong><span>Server secret manager and sandbox verification</span><em>Blocked</em></article></>}
+            {publicReferenceFeed ? operation === "trades" ? <article><strong>No in-app trade sync</strong><span>Complete and review transactions only on Arihant’s official website.</span><em>External only</em></article> : <article><strong>No verified order-status API</strong><span>Check Pending Orders on Arihant; this app cannot confirm an external order.</span><em>Unverified</em></article> : operation === "trades" ? <><article><strong>SBX-ARI-260714-001</strong><span>Gold 999 · 100 g · simulated</span><em>Recorded locally</em></article><article><strong>SBX-ARI-260714-002</strong><span>Silver 999 · 1 kg · simulated</span><em>Recorded locally</em></article></> : <><article><strong>Provider contract review</strong><span>Exact Arihant API paths, units and auth rules</span><em>Required</em></article><article><strong>Credential activation</strong><span>Server secret manager and sandbox verification</span><em>Blocked</em></article></>}
           </div>
         </section>
       )}

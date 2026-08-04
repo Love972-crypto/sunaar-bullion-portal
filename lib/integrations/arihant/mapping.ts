@@ -2,6 +2,7 @@ import type {
   ArihantDecimal,
   ArihantNormalizedRate,
   ArihantNormalizedSpotCard,
+  ArihantProviderDisplayKind,
   ArihantQuoteMetadata,
   ArihantQuoteStatus,
   ArihantRateMappingInput,
@@ -9,6 +10,7 @@ import type {
 } from "./types";
 
 const DECIMAL_PATTERN = /^(?:0|[1-9]\d{0,14})(?:\.\d{1,6})?$/;
+const SIGNED_DECIMAL_PATTERN = /^-?(?:0|[1-9]\d{0,14})(?:\.\d{1,6})?$/;
 const SAFE_IDENTIFIER_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 
 export class ArihantNormalizationError extends Error {
@@ -47,12 +49,40 @@ function safeIdentifier(value: string, label: string): string {
 function decimal(
   value: ArihantDecimal | null,
   label: string,
+  allowSigned = false,
 ): ArihantDecimal | null {
   if (value === null) return null;
-  if (typeof value !== "string" || !DECIMAL_PATTERN.test(value)) {
-    throw new ArihantNormalizationError(`${label} must be a non-negative decimal string.`);
+  const pattern = allowSigned ? SIGNED_DECIMAL_PATTERN : DECIMAL_PATTERN;
+  if (typeof value !== "string" || !pattern.test(value)) {
+    throw new ArihantNormalizationError(
+      allowSigned
+        ? `${label} must be a decimal string.`
+        : `${label} must be a non-negative decimal string.`,
+    );
   }
   return value;
+}
+
+function optionalText(
+  value: string | null | undefined,
+  label: string,
+  maximumLength: number,
+): string | null {
+  if (value === null || value === undefined || value.trim() === "") return null;
+  return safeText(value, label, maximumLength);
+}
+
+function displayKind(
+  value: ArihantProviderDisplayKind | undefined,
+): ArihantProviderDisplayKind {
+  return value ?? "rate_unverified";
+}
+
+function allowsSignedReferenceValue(
+  dataOrigin: ArihantRateMappingInput["dataOrigin"],
+  kind: ArihantProviderDisplayKind,
+): boolean {
+  return dataOrigin === "public_reference_feed" && kind === "adjustment_unverified";
 }
 
 function compareDecimals(left: ArihantDecimal, right: ArihantDecimal): number {
@@ -141,10 +171,15 @@ export function mapArihantRate(
       "Live rates must originate from the verified provider adapter.",
     );
   }
-  const buy = decimal(input.buy, "Buy");
-  const sell = decimal(input.sell, "Sell");
-  const low = decimal(input.low, "Low");
-  const high = decimal(input.high, "High");
+  const providerDisplayKind = displayKind(input.providerDisplayKind);
+  const allowSigned = allowsSignedReferenceValue(
+    input.dataOrigin,
+    providerDisplayKind,
+  );
+  const buy = decimal(input.buy, "Buy", allowSigned);
+  const sell = decimal(input.sell, "Sell", allowSigned);
+  const low = decimal(input.low, "Low", allowSigned);
+  const high = decimal(input.high, "High", allowSigned);
   if (buy === null && sell === null) {
     throw new ArihantNormalizationError("At least one of buy or sell must be present.");
   }
@@ -203,6 +238,8 @@ export function mapArihantRate(
     sell,
     low,
     high,
+    providerMessage: optionalText(input.providerMessage, "Provider message", 512),
+    providerDisplayKind,
     quote: quote.metadata,
     live: quote.live,
     tradable: quote.tradable,
@@ -218,9 +255,15 @@ export function mapArihantSpotCard(
       "Live spot cards must originate from the verified provider adapter.",
     );
   }
-  const value = decimal(input.value, "Spot value");
-  const low = decimal(input.low, "Spot low");
-  const high = decimal(input.high, "Spot high");
+  const providerDisplayKind = displayKind(input.providerDisplayKind);
+  const allowSigned =
+    input.dataOrigin === "public_reference_feed" &&
+    providerDisplayKind === "adjustment_unverified";
+  const value = decimal(input.value, "Spot value", allowSigned);
+  const buy = decimal(input.buy ?? null, "Spot buy", allowSigned);
+  const sell = decimal(input.sell ?? null, "Spot sell", allowSigned);
+  const low = decimal(input.low, "Spot low", allowSigned);
+  const high = decimal(input.high, "Spot high", allowSigned);
   if (value === null) {
     throw new ArihantNormalizationError("Spot value is required.");
   }
@@ -238,8 +281,12 @@ export function mapArihantSpotCard(
     currency: input.currency,
     priceBasis: input.priceBasis,
     value,
+    buy,
+    sell,
     low,
     high,
+    providerMessage: optionalText(input.providerMessage, "Provider message", 512),
+    providerDisplayKind,
     quote: quote.metadata,
     live: quote.live,
     tradable: quote.tradable,

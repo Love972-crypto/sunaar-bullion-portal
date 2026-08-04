@@ -368,6 +368,8 @@ export function createArihantSandboxRateFeed(
     tradable: false,
     servedAt: normalizedServedAt,
     sourceTimestampVerified: false,
+    partial: false,
+    warnings: [],
     defaultMarketTab: "live_rates",
     marketTabs: [
       { id: "live_rates", label: "LIVE RATES", available: true },
